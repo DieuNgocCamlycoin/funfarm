@@ -150,6 +150,53 @@ const SSOCallback = () => {
           }
         }
 
+        if (!syncResult.isNewUser) {
+          // Tài khoản đã có: tạo phiên Farm qua hàm sso-session rồi xác minh
+          // mã ngay trong trang, không cần chuyển hướng.
+          // Cập nhật trực tiếp bị RLS chặn khi chưa có phiên nên không tự làm ở đây.
+          // Mã truy cập của FUN Profile lấy từ kết quả handleCallback của SDK
+          // (AuthResult.accessToken, đã kiểm chứng từ mã nguồn SDK 1.0.0).
+          const fpAccessToken = result.accessToken ?? ''
+          if (!fpAccessToken) {
+            setState('error')
+            setErrorMessage('Không lấy được mã xác thực để tạo phiên Farm')
+            return
+          }
+
+          const sessionRes = await fetch(
+            `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/sso-session`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? '',
+              },
+              body: JSON.stringify({ access_token: fpAccessToken }),
+            },
+          )
+          const sessionData = await sessionRes.json().catch(() => ({}))
+          if (!sessionRes.ok || !sessionData.token_hash || !sessionData.email) {
+            setState('error')
+            setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
+            return
+          }
+
+          // Xác minh mã trong trang để tạo phiên Farm.
+          // type 'magiclink' là đúng cho mã băm từ generateLink magiclink,
+          // đã kiểm chứng từ kiểu VerifyTokenHashParams của auth-js và nhiều
+          // nguồn đã thử nghiệm thật, nên không cần thử type 'email'.
+          const { error: verifyError } = await supabase.auth.verifyOtp({
+            email: sessionData.email,
+            token_hash: sessionData.token_hash,
+            type: 'magiclink',
+          })
+          if (verifyError) {
+            setState('error')
+            setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
+            return
+          }
+        }
+
         // Success!
         setState('success');
         toast.success(`Chào mừng ${ssoUser.display_name || 'bạn'} đến Fun Farm! 🌱`);
