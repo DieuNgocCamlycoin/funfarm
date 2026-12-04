@@ -175,21 +175,29 @@ const SSOCallback = () => {
             },
           )
           const sessionData = await sessionRes.json().catch(() => ({}))
-          if (!sessionRes.ok || !sessionData.token_hash || !sessionData.email) {
+          if (!sessionRes.ok || !sessionData.token_hash || !sessionData.token || !sessionData.email) {
             setState('error')
             setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
             return
           }
 
           // Xác minh mã trong trang để tạo phiên Farm.
-          // type 'magiclink' là đúng cho mã băm từ generateLink magiclink,
-          // đã kiểm chứng từ kiểu VerifyTokenHashParams của auth-js và nhiều
-          // nguồn đã thử nghiệm thật, nên không cần thử type 'email'.
-          const { error: verifyError } = await supabase.auth.verifyOtp({
+          // Thử mã THÔ trước: đó đúng là cơ chế link magiclink trong
+          // email dùng (link /verify?token=...&type=magiclink).
+          // Mã băm + type 'magiclink' đã thất bại 2 lần ngày 04/12 nên
+          // chỉ còn là phương án dự phòng.
+          let verifyError = (await supabase.auth.verifyOtp({
             email: sessionData.email,
-            token_hash: sessionData.token_hash,
+            token: sessionData.token,
             type: 'magiclink',
-          })
+          })).error
+          if (verifyError) {
+            verifyError = (await supabase.auth.verifyOtp({
+              email: sessionData.email,
+              token_hash: sessionData.token_hash,
+              type: 'magiclink',
+            })).error
+          }
           if (verifyError) {
             setState('error')
             setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
