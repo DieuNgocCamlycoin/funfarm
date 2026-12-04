@@ -175,30 +175,35 @@ const SSOCallback = () => {
             },
           )
           const sessionData = await sessionRes.json().catch(() => ({}))
-          if (!sessionRes.ok || !sessionData.token_hash || !sessionData.token || !sessionData.email) {
+          if (!sessionRes.ok || !sessionData.email) {
             setState('error')
             setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
             return
           }
 
           // Xác minh mã trong trang để tạo phiên Farm.
-          // Thử mã THÔ trước: đó đúng là cơ chế link magiclink trong
-          // email dùng (link /verify?token=...&type=magiclink).
-          // Mã băm + type 'magiclink' đã thất bại 2 lần ngày 04/12 nên
-          // chỉ còn là phương án dự phòng.
-          let verifyError = (await supabase.auth.verifyOtp({
-            email: sessionData.email,
-            token: sessionData.token,
-            type: 'magiclink',
-          })).error
-          if (verifyError) {
-            verifyError = (await supabase.auth.verifyOtp({
+          // BÀI HỌC NGÀY 04/12: generateLink {type:'magiclink'} cất mã
+          // vào ô recovery_token của GoTrue, và mã đó xác minh đúng
+          // với type 'email' - không phải 'magiclink'. Cả hai cách
+          // dùng type 'magiclink' (mã băm, mã thô) đều đã thất bại.
+          // Thử lần lượt cùng type 'email': mã 6 số, rồi mã băm, rồi mã thô.
+          const verifyAttempts: Array<{ token?: string; token_hash?: string; type: 'email' }> = []
+          if (sessionData.email_otp) verifyAttempts.push({ token: sessionData.email_otp, type: 'email' })
+          if (sessionData.token_hash) verifyAttempts.push({ token_hash: sessionData.token_hash, type: 'email' })
+          if (sessionData.token) verifyAttempts.push({ token: sessionData.token, type: 'email' })
+          let verifyError: { message: string } | null = null
+          for (const attempt of verifyAttempts) {
+            const result = await supabase.auth.verifyOtp({
               email: sessionData.email,
-              token_hash: sessionData.token_hash,
-              type: 'magiclink',
-            })).error
+              ...attempt,
+            })
+            if (!result.error) {
+              verifyError = null
+              break
+            }
+            verifyError = result.error
           }
-          if (verifyError) {
+          if (verifyError || verifyAttempts.length === 0) {
             setState('error')
             setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
             return
