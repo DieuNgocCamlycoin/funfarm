@@ -95,92 +95,31 @@ const SSOCallback = () => {
         }
 
         // Normal SSO login flow
-        const syncResult = await syncProfileFromSSO(ssoUser);
-        
-        if (!syncResult.success) {
-          setState('error');
-          setErrorMessage(syncResult.error || 'Không thể đồng bộ hồ sơ');
-          return;
+        // ĐỔI THỨ TỰ NGÀY 04/12 (tối ưu tốc độ): gọi hàm sso-session TRƯỚC,
+        // vì hàm đã đồng bộ hồ sơ bằng service_role. Người quay lại xong
+        // ngay tại đây, khỏi gọi syncProfileFromSSO trùng một lần nữa.
+        // Chỉ khi hàm trả 404 (chưa có hồ sơ gắn FUN-ID) mới đi đường người mới.
+        const fpAccessToken = result.accessToken ?? ''
+        if (!fpAccessToken) {
+          setState('error')
+          setErrorMessage('Không lấy được mã xác thực để tạo phiên Farm')
+          return
         }
 
-        if (syncResult.isNewUser) {
-          // New user - create Supabase Auth account
-          const tempPassword = crypto.randomUUID();
-          
-          const { data: authData, error: authError } = await supabase.auth.signUp({
-            email: ssoUser.email,
-            password: tempPassword,
-            options: {
-              data: {
-                fun_id: ssoUser.fun_id,
-                display_name: ssoUser.display_name,
-                avatar_url: ssoUser.avatar_url,
-              },
+        const sessionRes = await fetch(
+          `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/sso-session`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? '',
             },
-          });
-
-          if (authError) {
-            if (authError.message.includes('already registered')) {
-              // Tài khoản đã có trên Farm từ trước khi gắn FUN-ID.
-              // Không chuyển về /auth: trang đó sẽ tự đẩy lại về cửa rồi quay lại đây, thành vòng lặp.
-              // Dừng lại tại trang này để người dùng liên hệ đội ngũ gắn tài khoản.
-              setState('exists');
-              setErrorMessage('Tài khoản này đã có trên Farm từ trước và chưa được gắn FUN-ID, nên chưa thể đăng nhập bằng cửa. Vui lòng liên hệ đội ngũ để được hỗ trợ gắn tài khoản.');
-              return;
-            }
-            
-            setState('error');
-            setErrorMessage(authError.message);
-            return;
-          }
-
-          if (authData.user) {
-            // Update profile with Fun-ID
-            await supabase.from('profiles').update({
-              fun_id: ssoUser.fun_id,
-              display_name: ssoUser.display_name,
-              avatar_url: ssoUser.avatar_url,
-              wallet_address: ssoUser.wallet_address,
-              is_verified: ssoUser.is_verified,
-              // Email đã được Fun Profile xác thực nên không bị kẹt màn hình OTP
-              email_verified: true,
-              synced_from_profile: true,
-              last_synced_at: new Date().toISOString(),
-            }).eq('id', authData.user.id);
-          }
-        }
-
-        if (!syncResult.isNewUser) {
-          // Tài khoản đã có: tạo phiên Farm qua hàm sso-session rồi xác minh
-          // mã ngay trong trang, không cần chuyển hướng.
-          // Cập nhật trực tiếp bị RLS chặn khi chưa có phiên nên không tự làm ở đây.
-          // Mã truy cập của FUN Profile lấy từ kết quả handleCallback của SDK
-          // (AuthResult.accessToken, đã kiểm chứng từ mã nguồn SDK 1.0.0).
-          const fpAccessToken = result.accessToken ?? ''
-          if (!fpAccessToken) {
-            setState('error')
-            setErrorMessage('Không lấy được mã xác thực để tạo phiên Farm')
-            return
-          }
-
-          const sessionRes = await fetch(
-            `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/sso-session`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? '',
-              },
-              body: JSON.stringify({ access_token: fpAccessToken }),
-            },
-          )
-          const sessionData = await sessionRes.json().catch(() => ({}))
-          if (!sessionRes.ok || !sessionData.email) {
-            setState('error')
-            setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
-            return
-          }
-
+            body: JSON.stringify({ access_token: fpAccessToken }),
+          },
+        )
+        const sessionData = await sessionRes.json().catch(() => ({}))
+        let returningSessionCreated = false
+        if (sessionRes.ok && sessionData.email) {
           // Xác minh mã trong trang để tạo phiên Farm.
           // BÀI HỌC NGÀY 04/12: generateLink {type:'magiclink'} cất mã
           // vào ô recovery_token của GoTrue, và mã đó xác minh đúng
@@ -204,6 +143,76 @@ const SSOCallback = () => {
             verifyError = result.error
           }
           if (verifyError || verifyAttempts.length === 0) {
+            setState('error')
+            setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
+            return
+          }
+          returningSessionCreated = true
+        } else if (sessionRes.status !== 404) {
+          setState('error')
+          setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
+          return
+        }
+
+        if (!returningSessionCreated) {
+          // Hàm trả 404: chưa có hồ sơ gắn FUN-ID nên đi đường người mới.
+          // Đồng bộ rồi tạo tài khoản như trước.
+          const syncResult = await syncProfileFromSSO(ssoUser)
+
+          if (!syncResult.success) {
+            setState('error')
+            setErrorMessage(syncResult.error || 'Không thể đồng bộ hồ sơ')
+            return
+          }
+
+          if (syncResult.isNewUser) {
+            // New user - create Supabase Auth account
+            const tempPassword = crypto.randomUUID();
+          
+            const { data: authData, error: authError } = await supabase.auth.signUp({
+              email: ssoUser.email,
+              password: tempPassword,
+              options: {
+                data: {
+                  fun_id: ssoUser.fun_id,
+                  display_name: ssoUser.display_name,
+                  avatar_url: ssoUser.avatar_url,
+                },
+              },
+            });
+
+            if (authError) {
+              if (authError.message.includes('already registered')) {
+                // Tài khoản đã có trên Farm từ trước khi gắn FUN-ID.
+                // Không chuyển về /auth: trang đó sẽ tự đẩy lại về cửa rồi quay lại đây, thành vòng lặp.
+                // Dừng lại tại trang này để người dùng liên hệ đội ngũ gắn tài khoản.
+                setState('exists');
+                setErrorMessage('Tài khoản này đã có trên Farm từ trước và chưa được gắn FUN-ID, nên chưa thể đăng nhập bằng cửa. Vui lòng liên hệ đội ngũ để được hỗ trợ gắn tài khoản.');
+                return;
+              }
+            
+              setState('error');
+              setErrorMessage(authError.message);
+              return;
+            }
+
+            if (authData.user) {
+              // Update profile with Fun-ID
+              await supabase.from('profiles').update({
+                fun_id: ssoUser.fun_id,
+                display_name: ssoUser.display_name,
+                avatar_url: ssoUser.avatar_url,
+                wallet_address: ssoUser.wallet_address,
+                is_verified: ssoUser.is_verified,
+                // Email đã được Fun Profile xác thực nên không bị kẹt màn hình OTP
+                email_verified: true,
+                synced_from_profile: true,
+                last_synced_at: new Date().toISOString(),
+              }).eq('id', authData.user.id);
+            }
+          } else {
+            // Không thể xảy ra: hàm đã trả 404 nghĩa là chưa có hồ sơ
+            // gắn FUN-ID, nên đồng bộ luôn báo người mới.
             setState('error')
             setErrorMessage('Không tạo được phiên Farm, vui lòng thử lại')
             return
